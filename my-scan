@@ -431,9 +431,11 @@ MY_OCR="/LINKS/bin/my-ocr"
 # 'my-docs file'; that is not a failure. "" = hand nothing to my-docs.
 MY_DOCS="/LINKS/bin/my-docs"
 
-c_trash="/usr/local/bin/trash"
-c_convert="/usr/local/bin/convert"
-c_identify="/usr/local/bin/identify"
+# Homebrew's paths on Apple Silicon (brew install trash imagemagick). Not
+# macOS's own /usr/bin/trash: it takes '--' for a file name.
+c_trash="/opt/homebrew/bin/trash"
+c_convert="/opt/homebrew/bin/convert"
+c_identify="/opt/homebrew/bin/identify"
 # Empty is the default, and means "look for it": Homebrew installs pdfinfo in
 # /opt/homebrew/bin on Apple Silicon and /usr/local/bin on Intel, so ONE
 # hard-coded path is wrong on one of the two machines -- and a missing pdfinfo
@@ -4163,6 +4165,16 @@ rt_config_keys() {
     *OCR_PRODUCER_TAG*) t_ok "a config missing OCR_PRODUCER_TAG is refused, and the key is named";;
     *) t_bad "a config missing OCR_PRODUCER_TAG is refused, and the key is named" \
              "$(printf '%s' "$_o" | tail -n 1)";;
+  esac
+
+  # trash, convert and identify are config keys whose defaults are Apple
+  # Silicon Homebrew's; the retired Intel brew under /usr/local/bin is gone
+  _o="$("$0" --create-config 2>/dev/null | grep -e '^c_trash=' -e '^c_convert=' -e '^c_identify=')"
+  case "$_o" in
+    *usr/local*) t_bad "c_trash, c_convert, c_identify default to /opt/homebrew/bin" "$_o";;
+    *'c_trash="/opt/homebrew/bin/trash"'*'c_convert="/opt/homebrew/bin/convert"'*'c_identify="/opt/homebrew/bin/identify"'*)
+      t_ok "c_trash, c_convert, c_identify default to /opt/homebrew/bin";;
+    *) t_bad "c_trash, c_convert, c_identify default to /opt/homebrew/bin" "$_o";;
   esac
 
   : >"$_d/drop/.ftpquota"
