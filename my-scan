@@ -11,11 +11,7 @@
 # 00073 == highest used errCode
 
 SCRIPT_VERSION="v1.1"
-SCRIPT_COMMIT="20137d3"   # rewritten by 'my-scan stamp-version'; authoritative at runtime
-# What git said when this build was stamped: 'git describe --tags --long' --
-# <nearest tag>-<commits since it>-g<short sha>. It says whether these bytes
-# ARE that release or work on top of it, on a machine with no git.
-SCRIPT_RELEASE="v1.1-26-g20137d3"
+SCRIPT_COMMIT="20137d3"   # written by 'my-rollout release' and 'my-scan stamp-version'
 # The commit the stamped one sits on. SCRIPT_COMMIT itself is never pushed --
 # the amend replaces it -- so no other clone has it; its parent is always
 # there, and that is what proves a repository is this tool's own.
@@ -614,11 +610,6 @@ build_id() {
   _p "$_h"
 }
 
-# SCRIPT_VERSION names the release these bytes are BASED on -- only a release
-# commit sets it. Whether they ARE that release is git's own describe string,
-# printed verbatim. Git first (exact in a checkout), the stamp second (a
-# deployed copy has no git; it lags one release step, because stamping
-# happens before the tag exists).
 # The directory holding the REAL file, symlinks resolved. /LINKS/bin/<tool> is
 # a farm link into ANOTHER repo, so asking git from there answers about THAT
 # repo -- and once it has a tag of its own, this tool would report a stranger's
@@ -635,40 +626,45 @@ _self_dir() {
   (cd "$(dirname "$_sd_p")" 2>/dev/null && pwd -P)
 }
 
+# The version line: SCRIPT_VERSION, then how these bytes stand to that
+# release, with the raw values the reading rests on.
+#   v1.2 (f96e310: the v1.2 release commit, build 0a026b32339a)
+#   v1.2+2 (f96e310..6f0cfe9: 2 commit(s) past the v1.2 release, unreleased, build ...)
+#   v1.2 (commit 918120f, build ...)                  a copy with no git
+# The base is the RELEASE COMMIT -- the last commit that changed the
+# SCRIPT_VERSION line -- never the nearest tag: 'my-rollout release' does not
+# tag, so a tag names an older release than the number (my-appleRAID,
+# 2026-12-09: 'v8.3+27 (v8.2-27-g6f0cfe9: 27 commit(s) past v8.2 ...)' right
+# after the v8.3 release). Only commits touching this tool's folder count:
+# in a shared repo (/LINKS/src) the others are not its own. A copy with no
+# git cannot count: it shows its stamp, SCRIPT_COMMIT.
 do_version() {
   _bid="$(build_id)"
-  _vd="$(git -c safe.directory='*' -C "$(_self_dir)" describe --tags --long 2>/dev/null)"
-  # describe answers about WHERE this file sits, not about what it is: a copy
-  # dropped in a foreign repo gets THAT repo's tags (/LINKS/global is one, and
-  # it holds the copies my-rollout promotes). The stamped PARENT is the
-  # proof -- a repo that does not have it is not this tool's repo. Not
-  # SCRIPT_COMMIT: that one only ever existed in the clone that stamped, so
-  # every other checkout of the real repo was taken for a foreign one.
+  _vsd="$(_self_dir)"
+  _vrel=""
+  # git answers about WHERE this file sits, not about what it is: a copy in a
+  # foreign repo (/LINKS/global holds the copies my-rollout promotes) would
+  # read THAT repo's history. The stamped PARENT is the proof -- a repo that
+  # does not have it is not this tool's repo. Not SCRIPT_COMMIT first:
+  # stamp-version's only ever existed in the clone that stamped.
   _vproof="${SCRIPT_PARENT:-$SCRIPT_COMMIT}"
-  if [ -n "$_vd" ] && [ -n "$_vproof" ] \
-     && ! git -c safe.directory='*' -C "$(_self_dir)" cat-file -e "${_vproof}^{commit}" 2>/dev/null; then
-    _vd=""
+  if [ -z "$_vproof" ] \
+     || git -c safe.directory='*' -C "$_vsd" cat-file -e "${_vproof}^{commit}" 2>/dev/null; then
+    _vrel="$(git -c safe.directory='*' -C "$_vsd" log -n 1 --format=%h -G '^SCRIPT_VERSION=' -- "$US" 2>/dev/null)"
   fi
-  # The stamp is a PAIR, written together: without SCRIPT_COMMIT there is no
-  # stamp to fall back to, and a lone SCRIPT_RELEASE would be a release claim
-  # nothing backs -- an unstamped file says so.
-  if [ -z "$_vd" ] && [ -n "$SCRIPT_COMMIT" ]; then _vd=$SCRIPT_RELEASE; fi
-  case "$_vd" in
-    *-*-g*)
-      _vtag="${_vd%-*-g*}"
-      _vn="${_vd%-g*}"; _vn="${_vn##*-}"
-      if [ "$_vn" = 0 ]; then
-        _p "$US $SCRIPT_VERSION ($_vd: the $_vtag tag, build $_bid)"
-      else
-        _p "$US $SCRIPT_VERSION+$_vn ($_vd: $_vn commit(s) past $_vtag, unreleased, build $_bid)"
-      fi ;;
-    *)
-      if [ -n "$SCRIPT_COMMIT" ]; then
-        _p "$US $SCRIPT_VERSION (commit $SCRIPT_COMMIT, build $_bid)"
-      else
-        _p "$US $SCRIPT_VERSION (build $_bid, unstamped)"
-      fi ;;
-  esac
+  if [ -n "$_vrel" ]; then
+    _vhead="$(git -c safe.directory='*' -C "$_vsd" rev-parse --short HEAD 2>/dev/null)"
+    _vn="$(git -c safe.directory='*' -C "$_vsd" rev-list --count "$_vrel..HEAD" -- . 2>/dev/null)"
+    if [ "$_vn" = 0 ]; then
+      _p "$US $SCRIPT_VERSION ($_vrel: the $SCRIPT_VERSION release commit, build $_bid)"
+    else
+      _p "$US $SCRIPT_VERSION+$_vn ($_vrel..$_vhead: $_vn commit(s) past the $SCRIPT_VERSION release, unreleased, build $_bid)"
+    fi
+  elif [ -n "$SCRIPT_COMMIT" ]; then
+    _p "$US $SCRIPT_VERSION (commit $SCRIPT_COMMIT, build $_bid)"
+  else
+    _p "$US $SCRIPT_VERSION (build $_bid, unstamped)"
+  fi
 }
 
 do_stamp_version() {
@@ -699,12 +695,9 @@ do_stamp_version() {
     return 0
   fi
 
-  # git's own spelling, kept verbatim so it can be pasted back into git
-  _desc="$(git -c safe.directory='*' -C "$_dir" describe --tags --long 2>/dev/null)"
   _par="$(git -C "$_dir" rev-parse --short HEAD~1 2>/dev/null)"   # "" for a first commit
   _tmp="$0.stamp.$$"
   sed -e "s|^SCRIPT_COMMIT=\".*\"|SCRIPT_COMMIT=\"$_sha\"|" \
-      -e "s|^SCRIPT_RELEASE=\".*\"|SCRIPT_RELEASE=\"$_desc\"|" \
       -e "s|^SCRIPT_PARENT=\".*\"|SCRIPT_PARENT=\"$_par\"|" "$0" >"$_tmp" \
     || { rm -f "$_tmp"; err 00014 "FAILED to rewrite SCRIPT_COMMIT."; }
   grep -q "^SCRIPT_COMMIT=\"$_sha\"" "$_tmp" \
@@ -720,7 +713,7 @@ do_stamp_version() {
   run git -C "$_dir" add -- "$US" || err 00018 "git add failed."
   run git -C "$_dir" commit --amend --no-edit || err 00019 "git commit --amend failed."
 
-  msg "Stamped $US with commit $_sha, release ${_desc:-<no tag yet>} [$(build_id)]"
+  msg "Stamped $US with commit $_sha [$(build_id)]"
   det "the stamped sha lags HEAD by one: amending changes the sha. That is expected;"
   det "do not 'fix' it. The build id above identifies these exact bytes."
   return 0
@@ -4635,9 +4628,10 @@ rt_version_clone() {
   # A clone over a transport gets only what is reachable, as one from GitHub.
   git clone -q --no-local "$_vc/src" "$_vc/clone" 2>/dev/null
   _vc_head="$(git -C "$_vc/clone" rev-parse --short HEAD)"
+  _vc_one="$(git -C "$_vc/clone" rev-parse --short HEAD~1)"
   _vc_o="$("$_vc/clone/$US" --version 2>&1)"
   case "$_vc_o" in
-    *"v1.0-1-g$_vc_head"*) t_ok "--version in another clone names git's HEAD ($_vc_head), not the stamp";;
+    *"+1 ($_vc_one..$_vc_head: 1 commit(s) past the "*) t_ok "--version in another clone names git's HEAD ($_vc_head), not the stamp";;
     *) t_bad "--version in another clone names git's HEAD ($_vc_head), not the stamp" "got: $_vc_o";;
   esac
   (
@@ -4649,6 +4643,66 @@ rt_version_clone() {
   case "$_vc_o" in
     *v9.9*) t_bad "--version in a FOREIGN repo does not report that repo's tag" "got: $_vc_o";;
     *) t_ok "--version in a FOREIGN repo does not report that repo's tag";;
+  esac
+}
+
+# ada 2026-12-09 (my-appleRAID, the same code as here): after 'my-rollout
+# release' (v8.3, not tagged) and one commit, --version read 'v8.3+27
+# (v8.2-27-g6f0cfe9: 27 commit(s) past v8.2, unreleased ...)' -- the number from
+# the release, the count from the last tag. The release is what my-rollout
+# does: SCRIPT_VERSION set, SCRIPT_COMMIT stamped with the commit it builds on.
+# The tool sits in a folder of a shared repo, as in /LINKS/src: a commit beside
+# it is no commit of its own.
+rt_version_release() {
+  _vr="$T_TMP/vrel"; rm -rf "$_vr"; mkdir -p "$_vr/repo/tool" "$_vr/repo/other" "$_vr/nogit" "$_vr/foreign"
+  _vt="$_vr/repo/tool"
+  _vg() { _vg_d=$1; shift; git -C "$_vg_d" -c user.name=t -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }
+  _vv() { "$1" --version 2>&1 | awk 'NR == 1'; }
+  _vg "$_vr/repo" init -q
+  sed -e 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="v8.2"/' -e 's/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=""/' \
+      -e 's/^SCRIPT_PARENT=.*/SCRIPT_PARENT=""/' "$0" >"$_vt/$US"
+  chmod 755 "$_vt/$US"
+  _vg "$_vt" add -- "$US"; _vg "$_vt" commit -q -m "release v8.2"; _vg "$_vt" tag v8.2
+  echo work >"$_vt/README"; _vg "$_vt" add README; _vg "$_vt" commit -q -m "work past v8.2"
+  _vbase="$(git -C "$_vt" rev-parse --short HEAD)"
+  sed -e 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="v8.3"/' \
+      -e "s/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=\"$_vbase\"/" "$_vt/$US" >"$_vr/new"
+  cat "$_vr/new" >"$_vt/$US"
+  _vg "$_vt" commit -q -a -m "$US: release v8.3"
+  _vrel="$(git -C "$_vt" rev-parse --short HEAD)"
+
+  _vo="$(_vv "$_vt/$US")"
+  case "$_vo" in
+    *"v8.3 ($_vrel: the v8.3 release commit, build "*) t_ok "at the untagged release: '$_vo'";;
+    *) t_bad "at the untagged v8.3 release: names the release commit $_vrel" "got: $_vo";;
+  esac
+
+  echo test >>"$_vt/README"; _vg "$_vt" commit -q -a -m "one test commit"
+  echo x >"$_vr/repo/other/x"; _vg "$_vr/repo" add other/x; _vg "$_vr/repo" commit -q -m "a sibling's commit"
+  _vhead="$(git -C "$_vt" rev-parse --short HEAD)"
+  _vo="$(_vv "$_vt/$US")"
+  case "$_vo" in
+    *v8.2*) t_bad "one commit past it: the older tag v8.2 is no base" "got: $_vo";;
+    *"v8.3+1 ($_vrel..$_vhead: 1 commit(s) past the v8.3 release, unreleased, build "*)
+       t_ok "one commit past it, a sibling's beside it not counted: '$_vo'";;
+    *) t_bad "one commit past the release, a sibling's not counted: v8.3+1, from $_vrel" "got: $_vo";;
+  esac
+
+  cp "$_vt/$US" "$_vr/nogit/$US"
+  _vo="$(_vv "$_vr/nogit/$US")"
+  case "$_vo" in
+    "$US v8.3 (commit $_vbase, build "*) t_ok "a copy with no git shows its stamp: '$_vo'";;
+    *) t_bad "a copy with no git shows its stamp, commit $_vbase" "got: $_vo";;
+  esac
+
+  # a copy promoted into a foreign repo (/LINKS/global) is not read by it
+  _vg "$_vr/foreign" init -q
+  cp "$_vt/$US" "$_vr/foreign/$US"
+  _vg "$_vr/foreign" add -- "$US"; _vg "$_vr/foreign" commit -q -m promote; _vg "$_vr/foreign" tag v9.9
+  _vo="$(_vv "$_vr/foreign/$US")"
+  case "$_vo" in
+    "$US v8.3 (commit $_vbase, build "*) t_ok "a copy in a foreign repo shows its stamp: '$_vo'";;
+    *) t_bad "a copy in a foreign repo shows its stamp, commit $_vbase" "got: $_vo";;
   esac
 }
 
@@ -4863,7 +4917,7 @@ _rt_all="stage_inputs stage_settle stage_staging stage_batch stage_failure
   picture_input types_from_my_ocr my_ocr_types status_order retry listing_not_swallowed_by_log
   reset_delegates test_mail help_claims opt_arg_not_subcommand quiet
   counts_add_up failed_are_counted my_docs dry_run dry_run_retry dry_run_summary config_keys site_conf site_cannot_tell site_refused config_offer qpdf_autodetect
-  pdfinfo_autodetect settle_giveup settle_clock version_clone ignored_inputs
+  pdfinfo_autodetect settle_giveup settle_clock version_clone version_release ignored_inputs
   err_codes run_list_complete"
 
 # The tests that read or attach the user's REAL Folder Actions: one lane, in
