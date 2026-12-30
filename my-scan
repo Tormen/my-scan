@@ -8,7 +8,7 @@
 #   my-scan-processor-macos                 -> 'process' (OCR now goes to my-ocr)
 #   my-scan-processor-macos___wait-for-ocr  -> 'watch'   (OCR deblock watchdog)
 #
-# 00073 == highest used errCode
+# 00075 == highest used errCode
 
 SCRIPT_VERSION="v1.1"
 SCRIPT_COMMIT="20137d3"   # written by 'my-rollout release' and 'my-scan stamp-version'
@@ -2334,6 +2334,53 @@ cancel_list() { # writes "state<TAB>path" lines
   return 0
 }
 
+# Shared terminal prompt library (py/my-term's my-term.sh, offering w and b).
+# Loaded only when a subcommand actually needs to ask at the terminal, so
+# non-interactive subcommands work even without it.
+load_my_term() {
+  _mt_sd="$(_self_dir)"
+  _mt_sh=""
+  if [ -n "${MY_TERM_SH-}" ] && [ -r "$MY_TERM_SH" ]; then
+    _mt_sh="$MY_TERM_SH"
+  else
+    for _mt_c in \
+      "$_mt_sd/my-scan_my-term.sh" \
+      "$_mt_sd/my-term.sh" \
+      "$_mt_sd/../lib/my-scan_my-term.sh" \
+      "$_mt_sd/../lib/$US/my-term.sh" \
+      "$_mt_sd/../lib/my-term.sh" \
+      "$_mt_sd/../my-term/my-term.sh" \
+      "$_mt_sd/../../py/my-term/my-term.sh"
+    do
+      if [ -r "$_mt_c" ]; then
+        _mt_sh="$_mt_c"
+        break
+      fi
+    done
+  fi
+  [ -n "$_mt_sh" ] || return 1
+  # Let an explicit MY_TERM_PY (including empty, for the POSIX fallback) win;
+  # otherwise point my-term.sh at our deployed ../lib/<tool>/my_term.py too.
+  if [ "${MY_TERM_PY+x}" != x ]; then
+    for _mt_c in \
+      "$_mt_sd/my_term.py" \
+      "$_mt_sd/../lib/$US/my_term.py" \
+      "$_mt_sd/../lib/my-scan/my_term.py" \
+      "$_mt_sd/../lib/my_term.py" \
+      "$_mt_sd/../my-term/my_term.py" \
+      "$_mt_sd/../../py/my-term/my_term.py"
+    do
+      if [ -r "$_mt_c" ]; then
+        MY_TERM_PY="$_mt_c"
+        export MY_TERM_PY
+        break
+      fi
+    done
+  fi
+  # shellcheck source=/dev/null
+  . "$_mt_sh"
+}
+
 do_cancel() {
   # is my-ocr working right now? that is what turns "queued" into "OCRing"
   OCR_STATE="queued for OCR"
@@ -2368,17 +2415,36 @@ do_cancel() {
     rm -f "$_tmp"; return 0
   fi
 
-  # --all can stop work you have not looked at, so it asks -- and with no
-  # terminal to ask, it refuses rather than guessing.
+  # --all can stop work you have not looked at, so it asks through the shared
+  # prompt (my-term.sh, offering w and b) -- and with no terminal to ask, it
+  # refuses rather than guessing.
   if [ -n "$CANCEL_ALL" ] && [ -z "$ASSUME_YES" ]; then
-    if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then
-      printf '  Cancel all %s document(s)? [y/N] ' "$_n"
-      read -r _ans </dev/tty 2>/dev/null || _ans=""
-      case "$_ans" in y|Y|yes|YES) ;; *) det "aborted."; rm -f "$_tmp"; return 0;; esac
-    else
+    if ! load_my_term; then
       rm -f "$_tmp"
-      err 00057 "'--all' needs confirmation and there is no terminal to ask. Add --yes."
+      err 00057 "my-term.sh is missing -- needed to ask at the terminal (put my-term.sh beside '$US' or in '../lib/', or add --yes)."
     fi
+    _ans="$(term_key "y n" "  Cancel all $_n document(s)?")"
+    _rc=$?
+    case "$_rc" in
+      0)
+        case "$_ans" in
+          y) ;;
+          b) det "sent back -- nothing cancelled."; rm -f "$_tmp"; return 0 ;;
+          *) det "aborted."; rm -f "$_tmp"; return 0 ;;
+        esac ;;
+      1)
+        det "aborted."; rm -f "$_tmp"; return 0 ;;
+      2)
+        rm -f "$_tmp"
+        err 00058 "'--all' needs confirmation and there is no terminal to ask. Add --yes." ;;
+      130)
+        rm -f "$_tmp"
+        printf '%s: interrupted (Ctrl-C) while asking to cancel -- nothing cancelled\n' "$US" >&2
+        exit 130 ;;
+      *)
+        rm -f "$_tmp"
+        err 00059 "confirmation prompt failed [$_rc]." ;;
+    esac
   fi
 
   mkdir -p "$T_PATH_FAILED" 2>/dev/null
@@ -2400,7 +2466,7 @@ do_cancel() {
       msg2 "cancelled: '${_f##*/}' -> '$T_PATH_FAILED/'"
       [ "$_st" = "OCRing" ] && det "its OCR is still running -- '$US reset' stops the machinery"
     else
-      err 00058 "FAILED [$?] to move '$_f' to '$T_PATH_FAILED/'" "-"
+      err 00060 "FAILED [$?] to move '$_f' to '$T_PATH_FAILED/'" "-"
     fi
   done < "$_tmp"
   rm -f "$_tmp"
@@ -2656,7 +2722,7 @@ setup_write_workflow() {
   case "$WORKFLOW_SHELL" in
     /bin/bash|/bin/csh|/bin/ksh|/bin/sh|/bin/tcsh|/bin/zsh) ;;
     /usr/bin/perl|/usr/bin/ruby|/usr/local/bin/python|/usr/local/bin/python3) ;;
-    *) err 00059 "WORKFLOW_SHELL '$WORKFLOW_SHELL' is not one Automator accepts. \
+    *) err 00061 "WORKFLOW_SHELL '$WORKFLOW_SHELL' is not one Automator accepts. \
 Its Run Shell Script step silently does nothing with any other shell -- no error, \
 nothing in any log. Use one of: /bin/zsh /bin/sh /bin/bash /bin/ksh /bin/csh /bin/tcsh." "-"
        return 1 ;;
@@ -2678,7 +2744,7 @@ nothing in any log. Use one of: /bin/zsh /bin/sh /bin/bash /bin/ksh /bin/csh /bi
   if [ -d "$_wf" ]; then
     _bak="$_wf.bak-$(date -u +%Y%m%dT%H%M%SZ)"
     if [ -n "$DRY_RUN" ]; then det "WOULD BACK UP the existing workflow to '$_bak'"
-    else run cp -R "$_wf" "$_bak" || { err 00060 "FAILED to back up '$_wf'" "-"; return 1; }
+    else run cp -R "$_wf" "$_bak" || { err 00062 "FAILED to back up '$_wf'" "-"; return 1; }
          det "backed the existing workflow up to '$_bak'"; fi
   fi
 
@@ -2698,7 +2764,7 @@ nothing in any log. Use one of: /bin/zsh /bin/sh /bin/bash /bin/ksh /bin/csh /bi
     return 0
   fi
 
-  mkdir -p "$_wf/Contents" || { err 00061 "FAILED to create '$_wf/Contents'" "-"; return 1; }
+  mkdir -p "$_wf/Contents" || { err 00063 "FAILED to create '$_wf/Contents'" "-"; return 1; }
 
   cat >"$_wf/Contents/Info.plist" <<_EOIP_
 <?xml version="1.0" encoding="UTF-8"?>
@@ -2784,14 +2850,14 @@ _EOPY_
   _rc=$?
   if [ "$_rc" -ne 0 ]; then
     # the generator's own diagnosis, never a bare exit code
-    err 00062 "FAILED [$_rc] to generate '$_doc': $(tail -n 3 "$_gerr" | tr '\n' ' ')" "-"
+    err 00064 "FAILED [$_rc] to generate '$_doc': $(tail -n 3 "$_gerr" | tr '\n' ' ')" "-"
     rm -f "$_gerr"; return 1
   fi
   rm -f "$_gerr"
 
   # verify what was written rather than trusting the generator
   /usr/bin/plutil -lint "$_doc" >/dev/null 2>&1 \
-    || { err 00063 "'$_doc' is not a valid plist." "-"; return 1; }
+    || { err 00065 "'$_doc' is not a valid plist." "-"; return 1; }
   _steps="$(/usr/bin/plutil -extract actions raw -o - "$_doc" 2>/dev/null)"
   det "wrote a $_steps-step workflow, plist lints clean [0]"
   return 0
@@ -3065,7 +3131,7 @@ do_uninstall() {
 
   _gui="$(/usr/bin/stat -f%Su /dev/console 2>/dev/null)"
   if [ "$(id -u)" = "0" ]; then
-    err 00064 "Run '$US uninstall' as the GUI user, not as root.
+    err 00066 "Run '$US uninstall' as the GUI user, not as root.
 The Folder Action belongs to the caller's login session; as root you would be
 detaching root's, not '${_gui:-the console user}'s.
 Try:   su - ${_gui:-<the console user>} -c '$US uninstall${1:+ $1}'"
@@ -3153,14 +3219,14 @@ do_setup() {
   # like it worked -- it even used to print "for GUI user 'root'".
   _gui="$(/usr/bin/stat -f%Su /dev/console 2>/dev/null)"
   if [ "$(id -u)" = "0" ]; then
-    err 00065 "Run '$US setup' as the GUI user, not as root.
+    err 00067 "Run '$US setup' as the GUI user, not as root.
 It writes into \$HOME (here: '$HOME') and binds the Folder Action in the
 caller's login session -- as root, both would be root's and no scan would
 ever reach it.
 Try:   su - ${_gui:-<the console user>} -c '$US setup${1:+ $1}'"
   fi
   if [ -n "$_gui" ] && [ "$_gui" != "$(id -un)" ]; then
-    err 00066 "You are '$(id -un)' but the console (GUI) user is '$_gui'.
+    err 00068 "You are '$(id -un)' but the console (GUI) user is '$_gui'.
 The Folder Action has to belong to the user whose session the scans arrive in,
 so this would set it up for the wrong account." "-"
     det "continuing anyway -- but check the bindings it reports at the end"
@@ -4881,6 +4947,254 @@ rt_fa_live() {
   t_fa_live_attach "$T_CONF" "$_d/drop" "$_fl_name" "$_fl_dir" "live attach"
 }
 
+# cancel --all goes through py/my-term's shared prompt (my-term.sh): w writes
+# a note and asks again, b sends back without cancelling, n aborts, Ctrl-C
+# exits 130, and no terminal refuses unless --yes is passed.
+rt_cancel_prompt() {
+  _cp="$T_TMP/cprompt"; t_world "$_cp"
+  cat >"$_cp/pty_drive.py" <<'_EOPY_'
+import fcntl, os, pty, select, struct, subprocess, sys, termios, threading, time
+
+mode, prefix = sys.argv[1], sys.argv[2]
+cmd = sys.argv[3:]
+
+if mode == "notty":
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                       start_new_session=True, timeout=15)
+    open(prefix + ".out", "wb").write(r.stdout)
+    open(prefix + ".err", "wb").write(r.stderr)
+    open(prefix + ".tty", "wb").write(b"")
+    sys.exit(r.returncode)
+
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+seen = bytearray()
+stop = threading.Event()
+
+def drain():
+    while not stop.is_set():
+        if not select.select([master], [], [], 0.02)[0]:
+            continue
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        seen.extend(chunk)
+
+def wait_for(needle, start=0, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        idx = seen.find(needle, start)
+        if idx != -1:
+            return idx + len(needle)
+        if proc.poll() is not None:
+            return -1
+        time.sleep(0.02)
+    return -1
+
+reader = threading.Thread(target=drain, daemon=True)
+reader.start()
+
+def setup():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, preexec_fn=setup, pass_fds=(slave,))
+try:
+    p = wait_for(b"[y]es [n]o [w]rite [b]ack:")
+    if p != -1:
+        if mode == "w_y":
+            os.write(master, b"w")
+            p2 = wait_for(b"your note", p)
+            if p2 != -1:
+                os.write(master, b"a cancel note")
+                time.sleep(0.05)
+                os.write(master, b"\x13")
+                p3 = wait_for(b"note saved:", p2)
+                if p3 != -1 and wait_for(b"[y]es [n]o [w]rite [b]ack:", p3) != -1:
+                    os.write(master, b"y")
+        elif mode == "b":
+            os.write(master, b"b")
+            p2 = wait_for(b"sending it back", p)
+            if p2 != -1:
+                os.write(master, b"wait for owner")
+                time.sleep(0.05)
+                os.write(master, b"\x13")
+        elif mode == "n":
+            os.write(master, b"n")
+        elif mode == "ctrlc":
+            os.write(master, b"\x03")
+        elif mode == "fb_w_y":
+            os.write(master, b"w\n")
+            p2 = wait_for(b"note (Return to save", p)
+            if p2 != -1:
+                os.write(master, b"fb cancel note\n")
+                p3 = wait_for(b"note saved:", p2)
+                if p3 != -1 and wait_for(b"[y]es [n]o [w]rite [b]ack:", p3) != -1:
+                    os.write(master, b"y\n")
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate(timeout=5)
+finally:
+    time.sleep(0.05)
+    stop.set()
+    reader.join(2)
+    os.close(slave)
+    os.close(master)
+
+open(prefix + ".out", "wb").write(out)
+open(prefix + ".err", "wb").write(err)
+open(prefix + ".tty", "wb").write(bytes(seen))
+sys.exit(proc.returncode)
+_EOPY_
+
+  # 1. At a terminal: w writes a note and asks again, then y cancels
+  t_pdf "$_cp/drop/one.pdf"
+  MY_TERM_NOTES="$_cp/notes_w" python3 "$_cp/pty_drive.py" w_y "$_cp/r1" \
+    "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _nt="$(cat "$_cp/notes_w/note.txt" 2>/dev/null)"
+  _tty="$(cat "$_cp/r1.tty" 2>/dev/null)"
+  if [ "$_rc" -eq 0 ] && [ "$_nt" = "a cancel note" ] \
+     && [ ! -e "$_cp/drop/one.pdf" ] && [ -f "$_cp/failed/one.pdf" ] \
+     && [ "$(grep -o '\[y\]es \[n\]o \[w\]rite \[b\]ack:' "$_cp/r1.tty" | wc -l | tr -d ' ')" -ge 2 ]; then
+    t_ok "cancel --all at a terminal: w writes a note and asks again, then y cancels"
+  else
+    t_bad "cancel --all at a terminal: w writes a note and asks again, then y cancels" \
+          "rc=$_rc note='$_nt' drop=$([ -e "$_cp/drop/one.pdf" ] && echo yes || echo no) failed=$([ -f "$_cp/failed/one.pdf" ] && echo yes || echo no) tty='$(printf '%s' "$_tty" | tail -c 160 | tr '\r\n' '  ')'"
+  fi
+
+  # 2. At a terminal: b writes a back note and leaves documents untouched
+  t_pdf "$_cp/drop/two.pdf"
+  MY_TERM_NOTES="$_cp/notes_b" python3 "$_cp/pty_drive.py" b "$_cp/r2" \
+    "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _bt="$(cat "$_cp/notes_b/back.txt" 2>/dev/null)"
+  _out="$(cat "$_cp/r2.out" 2>/dev/null)"
+  case "$_rc|$_bt|$_out" in
+    "0|wait for owner|"*"sent back -- nothing cancelled."*)
+      if [ -f "$_cp/drop/two.pdf" ] && [ ! -e "$_cp/failed/two.pdf" ]; then
+        t_ok "cancel --all at a terminal: b writes back note and cancels nothing"
+      else
+        t_bad "cancel --all at a terminal: b writes back note and cancels nothing" "file moved unexpectedly"
+      fi ;;
+    *)
+      t_bad "cancel --all at a terminal: b writes back note and cancels nothing" \
+            "rc=$_rc back='$_bt' out='$(printf '%s' "$_out" | tr '\n' ' ')'" ;;
+  esac
+
+  # 3. At a terminal: n aborts cleanly; Ctrl-C exits 130 with one line
+  python3 "$_cp/pty_drive.py" n "$_cp/r3" "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _out="$(cat "$_cp/r3.out" 2>/dev/null)"
+  case "$_rc|$_out" in
+    "0|"*"aborted."*)
+      if [ -f "$_cp/drop/two.pdf" ]; then
+        t_ok "cancel --all at a terminal: n aborts without cancelling"
+      else
+        t_bad "cancel --all at a terminal: n aborts without cancelling" "file disappeared"
+      fi ;;
+    *) t_bad "cancel --all at a terminal: n aborts without cancelling" "rc=$_rc out='$_out'" ;;
+  esac
+
+  python3 "$_cp/pty_drive.py" ctrlc "$_cp/r4" "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _err="$(cat "$_cp/r4.err" 2>/dev/null)"
+  case "$_rc|$_err" in
+    "130|"*"interrupted (Ctrl-C)"*"nothing cancelled"*)
+      if [ -f "$_cp/drop/two.pdf" ]; then
+        t_ok "cancel --all at a terminal: Ctrl-C exits 130 and cancels nothing"
+      else
+        t_bad "cancel --all at a terminal: Ctrl-C exits 130 and cancels nothing" "file disappeared"
+      fi ;;
+    *) t_bad "cancel --all at a terminal: Ctrl-C exits 130 and cancels nothing" "rc=$_rc err='$_err'" ;;
+  esac
+
+  # 4. Deployed copy layout (bin/my-scan + lib/my-scan_my-term.sh + lib/my-scan/my_term.py)
+  #    and POSIX fallback (MY_TERM_PYTHON="")
+  _dep="$_cp/dep"
+  mkdir -p "$_dep/bin" "$_dep/lib/$US"
+  _sd="$(_self_dir)"
+  cp "$0" "$_dep/bin/$US"
+  chmod 755 "$_dep/bin/$US"
+  cp "$_sd/my-scan_my-term.sh" "$_dep/lib/my-scan_my-term.sh"
+  cp "$_sd/my_term.py" "$_dep/lib/$US/my_term.py"
+  MY_TERM_NOTES="$_cp/notes_dep" python3 "$_cp/pty_drive.py" w_y "$_cp/r5" \
+    "$_dep/bin/$US" --config "$T_CONF" cancel --all
+  _rc=$?
+  _nt="$(cat "$_cp/notes_dep/note.txt" 2>/dev/null)"
+  if [ "$_rc" -eq 0 ] && [ "$_nt" = "a cancel note" ] && [ -f "$_cp/failed/two.pdf" ]; then
+    t_ok "cancel --all in deployed layout (../lib/$US/my_term.py): w writes note and y cancels"
+  else
+    t_bad "cancel --all in deployed layout (../lib/$US/my_term.py): w writes note and y cancels" \
+          "rc=$_rc note='$_nt' err='$(cat "$_cp/r5.err" 2>/dev/null | tr '\n' ' ')'"
+  fi
+
+  t_pdf "$_cp/drop/three.pdf"
+  MY_TERM_PYTHON="" MY_TERM_NOTES="$_cp/notes_fb" python3 "$_cp/pty_drive.py" fb_w_y "$_cp/r6" \
+    "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _nt="$(cat "$_cp/notes_fb/note.txt" 2>/dev/null)"
+  if [ "$_rc" -eq 0 ] && [ "$_nt" = "fb cancel note" ] && [ -f "$_cp/failed/three.pdf" ]; then
+    t_ok "cancel --all POSIX fallback (no python3): w writes note and asks again, then y cancels"
+  else
+    t_bad "cancel --all POSIX fallback (no python3): w writes note and asks again, then y cancels" \
+          "rc=$_rc note='$_nt' err='$(cat "$_cp/r6.err" 2>/dev/null | tr '\n' ' ')'"
+  fi
+
+  # 5. No terminal: refuses with ERROR, --yes cancels without a prompt
+  t_pdf "$_cp/drop/four.pdf"
+  python3 "$_cp/pty_drive.py" notty "$_cp/r7" "$0" --config "$T_CONF" cancel --all
+  _rc=$?
+  _err="$(cat "$_cp/r7.err" 2>/dev/null)"
+  _ec="$(t_code "'--all' needs confirmation")"
+  case "$_rc|$_err" in
+    0"|"* ) t_bad "cancel --all without a terminal refuses" "exited 0" ;;
+    *"ERROR $_ec "*"Add --yes"*)
+      if [ -f "$_cp/drop/four.pdf" ]; then
+        t_ok "cancel --all without a terminal refuses [ERROR $_ec], document untouched"
+      else
+        t_bad "cancel --all without a terminal refuses" "file moved despite refusal"
+      fi ;;
+    *) t_bad "cancel --all without a terminal refuses" "rc=$_rc err='$_err'" ;;
+  esac
+
+  python3 "$_cp/pty_drive.py" notty "$_cp/r8" "$0" --config "$T_CONF" cancel --all --yes
+  _rc=$?
+  if [ "$_rc" -eq 0 ] && [ -f "$_cp/failed/four.pdf" ]; then
+    t_ok "cancel --all --yes works without a terminal"
+  else
+    t_bad "cancel --all --yes works without a terminal" "rc=$_rc"
+  fi
+
+  # 6. Standalone copy without my-term.sh: cancel --all fails naming it; --yes still works
+  _alone="$_cp/alone/bin"; mkdir -p "$_alone"
+  cp "$0" "$_alone/$US"; chmod 755 "$_alone/$US"
+  t_pdf "$_cp/drop/five.pdf"
+  python3 "$_cp/pty_drive.py" notty "$_cp/r9" "$_alone/$US" --config "$T_CONF" cancel --all
+  _rc=$?
+  _err="$(cat "$_cp/r9.err" 2>/dev/null)"
+  _ec="$(t_code "my-term.sh is missing")"
+  case "$_rc|$_err" in
+    0"|"* ) t_bad "standalone copy without my-term.sh refuses cancel --all" "exited 0" ;;
+    *"ERROR $_ec "*"my-term.sh is missing"*)
+      t_ok "standalone copy without my-term.sh refuses cancel --all [ERROR $_ec]" ;;
+    *) t_bad "standalone copy without my-term.sh refuses cancel --all" "rc=$_rc err='$_err'" ;;
+  esac
+  python3 "$_cp/pty_drive.py" notty "$_cp/r10" "$_alone/$US" --config "$T_CONF" cancel --all --yes
+  _rc=$?
+  if [ "$_rc" -eq 0 ] && [ -f "$_cp/failed/five.pdf" ]; then
+    t_ok "standalone copy without my-term.sh still runs cancel --all --yes"
+  else
+    t_bad "standalone copy without my-term.sh still runs cancel --all --yes" "rc=$_rc"
+  fi
+}
+
 # An error code exists to find its ONE source line: unique, five digits,
 # numbered from 1 in file order with no gap. A copied line keeps its code and
 # silently points two failures at one place -- so the numbering is checked.
@@ -4918,7 +5232,7 @@ _rt_all="stage_inputs stage_settle stage_staging stage_batch stage_failure
   reset_delegates test_mail help_claims opt_arg_not_subcommand quiet
   counts_add_up failed_are_counted my_docs dry_run dry_run_retry dry_run_summary config_keys site_conf site_cannot_tell site_refused config_offer qpdf_autodetect
   pdfinfo_autodetect settle_giveup settle_clock version_clone version_release ignored_inputs
-  err_codes run_list_complete"
+  cancel_prompt err_codes run_list_complete"
 
 # The tests that read or attach the user's REAL Folder Actions: one lane, in
 # list order, because there is one Folder Actions setup per user.
@@ -5012,11 +5326,11 @@ do_run_tests() { # $1 = optional FILTER
 do_test_mail() {
   case ",$NOTIFY_VIA," in
     *,mail,*) ;;
-    *) err 00067 "mail is off in '$CONFIG_FILE': NOTIFY_VIA='$NOTIFY_VIA' has no 'mail'." ;;
+    *) err 00069 "mail is off in '$CONFIG_FILE': NOTIFY_VIA='$NOTIFY_VIA' has no 'mail'." ;;
   esac
   command -v notify_mail >/dev/null 2>&1 \
-    || err 00068 "'$CONFIG_FILE' defines no notify_mail() -- it predates it; regenerate it from --create-config."
-  [ -x "$my_notify" ] || err 00069 "my_notify='$my_notify' is not executable."
+    || err 00070 "'$CONFIG_FILE' defines no notify_mail() -- it predates it; regenerate it from --create-config."
+  [ -x "$my_notify" ] || err 00071 "my_notify='$my_notify' is not executable."
 
   _tm_to="${NOTIFY_MAIL_TO:-the my-notify default recipient}"
   _tm_body="This is a test mail from '$US --test-mail'. It went out through
@@ -5030,7 +5344,7 @@ Version: $(do_version)"
 
   notify_mail "$US test mail" "$_tm_body"
   _tm_rc=$?
-  [ "$_tm_rc" -eq 0 ] || err 00070 "test mail to $_tm_to NOT sent [my-notify rc $_tm_rc]"
+  [ "$_tm_rc" -eq 0 ] || err 00072 "test mail to $_tm_to NOT sent [my-notify rc $_tm_rc]"
   msg "test mail sent to $_tm_to [my-notify rc $_tm_rc]"
   return 0
 }
@@ -5184,7 +5498,7 @@ while [ $# -gt 0 ]; do
     -w|--wait)           WAIT_FOR_ADF=1 ;;
     -d|--duplex)         WAIT_FOR_ADF=1; DUPLEX=1 ;;
     -g|--grey|--gray)    SCAN_MODE_OVERRIDE="Gray" ;;
-    -r|--resolution)     isInt "$1" || err 00071 "--resolution needs an integer, got '$1'."
+    -r|--resolution)     isInt "$1" || err 00073 "--resolution needs an integer, got '$1'."
                          SCAN_DPI_OVERRIDE="$1"; shift ;;
     --all)               CANCEL_ALL=1; RESET_ALL=1; PROCESS_ALL=1 ;;
     --retry)             PROCESS_RETRY="queue"
@@ -5226,7 +5540,7 @@ load_config
 # break every invocation of a tool whose main job has nothing to do with it.
 if [ -n "$WATCH_INTERVAL_OVERRIDE" ]; then
   isNum "$WATCH_INTERVAL_OVERRIDE" \
-    || err 00072 "--watch interval '$WATCH_INTERVAL_OVERRIDE' is not a positive number."
+    || err 00074 "--watch interval '$WATCH_INTERVAL_OVERRIDE' is not a positive number."
   WATCH_INTERVAL="$WATCH_INTERVAL_OVERRIDE"
 fi
 
@@ -5260,7 +5574,7 @@ case "${WHAT:-usage}" in
   cancel)   do_cancel "$@";  RC=$? ;;
   reset)    do_reset;        RC=$? ;;
   devices)  do_devices;       RC=$? ;;
-  *)        err 00073 "Unknown subcommand '$WHAT'. See --help." ;;
+  *)        err 00075 "Unknown subcommand '$WHAT'. See --help." ;;
 esac
 
 # the subcommand's verdict is the tool's exit status -- a caller that pipes
