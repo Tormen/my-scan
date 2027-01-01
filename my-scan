@@ -4953,7 +4953,7 @@ rt_fa_live() {
 rt_cancel_prompt() {
   _cp="$T_TMP/cprompt"; t_world "$_cp"
   cat >"$_cp/pty_drive.py" <<'_EOPY_'
-import fcntl, os, pty, select, struct, subprocess, sys, termios, threading, time
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, threading, time
 
 mode, prefix = sys.argv[1], sys.argv[2]
 cmd = sys.argv[3:]
@@ -4983,12 +4983,15 @@ def drain():
             return
         seen.extend(chunk)
 
-def wait_for(needle, start=0, timeout=10.0):
+cancel_keys = rb"\[y\]es \[n\]o \[w\]rite (?:send )?\[b\]ack:"
+
+def wait_for(pattern, start=0, timeout=10.0):
+    pattern = re.compile(pattern)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        idx = seen.find(needle, start)
-        if idx != -1:
-            return idx + len(needle)
+        match = pattern.search(seen, start)
+        if match:
+            return match.end()
         if proc.poll() is not None:
             return -1
         time.sleep(0.02)
@@ -5001,10 +5004,13 @@ def setup():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
+# Pass the device this test owns to my-term's prompt.
+env = {**os.environ, "MY_TERM_TTY": os.ttyname(slave)}
 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, preexec_fn=setup, pass_fds=(slave,))
+                        stderr=subprocess.PIPE, preexec_fn=setup,
+                        pass_fds=(slave,), env=env)
 try:
-    p = wait_for(b"[y]es [n]o [w]rite [b]ack:")
+    p = wait_for(cancel_keys)
     if p != -1:
         if mode == "w_y":
             os.write(master, b"w")
@@ -5014,7 +5020,7 @@ try:
                 time.sleep(0.05)
                 os.write(master, b"\x13")
                 p3 = wait_for(b"note saved:", p2)
-                if p3 != -1 and wait_for(b"[y]es [n]o [w]rite [b]ack:", p3) != -1:
+                if p3 != -1 and wait_for(cancel_keys, p3) != -1:
                     os.write(master, b"y")
         elif mode == "b":
             os.write(master, b"b")
@@ -5029,11 +5035,11 @@ try:
             os.write(master, b"\x03")
         elif mode == "fb_w_y":
             os.write(master, b"w\n")
-            p2 = wait_for(b"note (Return to save", p)
+            p2 = wait_for(rb"note \(Return to save", p)
             if p2 != -1:
                 os.write(master, b"fb cancel note\n")
                 p3 = wait_for(b"note saved:", p2)
-                if p3 != -1 and wait_for(b"[y]es [n]o [w]rite [b]ack:", p3) != -1:
+                if p3 != -1 and wait_for(cancel_keys, p3) != -1:
                     os.write(master, b"y\n")
     try:
         out, err = proc.communicate(timeout=10)
@@ -5053,7 +5059,8 @@ open(prefix + ".tty", "wb").write(bytes(seen))
 sys.exit(proc.returncode)
 _EOPY_
 
-  # 1. At a terminal: w writes a note and asks again, then y cancels
+  # 1. At a terminal: w writes a note and asks again, then y cancels.
+  # The driver sends y only after the prompt returns following "note saved:".
   t_pdf "$_cp/drop/one.pdf"
   MY_TERM_NOTES="$_cp/notes_w" python3 "$_cp/pty_drive.py" w_y "$_cp/r1" \
     "$0" --config "$T_CONF" cancel --all
@@ -5061,8 +5068,7 @@ _EOPY_
   _nt="$(cat "$_cp/notes_w/note.txt" 2>/dev/null)"
   _tty="$(cat "$_cp/r1.tty" 2>/dev/null)"
   if [ "$_rc" -eq 0 ] && [ "$_nt" = "a cancel note" ] \
-     && [ ! -e "$_cp/drop/one.pdf" ] && [ -f "$_cp/failed/one.pdf" ] \
-     && [ "$(grep -o '\[y\]es \[n\]o \[w\]rite \[b\]ack:' "$_cp/r1.tty" | wc -l | tr -d ' ')" -ge 2 ]; then
+     && [ ! -e "$_cp/drop/one.pdf" ] && [ -f "$_cp/failed/one.pdf" ]; then
     t_ok "cancel --all at a terminal: w writes a note and asks again, then y cancels"
   else
     t_bad "cancel --all at a terminal: w writes a note and asks again, then y cancels" \

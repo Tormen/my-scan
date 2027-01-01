@@ -301,8 +301,8 @@ owning pid still exists, never guessed from age.
 
 Both list on a bare invocation, so the destructive form is never what you get
 by accident. `--all` asks first through `my-term.sh` (`py/my-term`, offering
-`[y]es`, `[n]o`, `[w]rite` to save a note and ask again, and `[b]ack` to send
-back without cancelling), and with no terminal to ask it refuses unless
+`[y]es`, `[n]o`, `[w]rite` to save a note and ask again, and `send [b]ack`
+to send a note without cancelling), and with no terminal to ask it refuses unless
 `--yes` is given too. Put `my-scan_my-term.sh` (or `my-term.sh`) and
 `my_term.py` beside `my-scan` or in `../lib/` (falls back to POSIX reads
 without `my_term.py`).
